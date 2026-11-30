@@ -1,0 +1,11 @@
+{
+  "name": "context-window",
+  "displayName": "Context Window",
+  "description": "Live context window monitor for Antigravity: tracks token usage, cache hit rate, output tokens, turn timeline, and top context spikes.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Context Window monitor",
+    "Show current session token usage and top spikes",
+    "Check cache hit rate and remaining context"
+  ]
+}
