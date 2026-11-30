@@ -9,14 +9,18 @@ import { z } from 'zod';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const BRAIN_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
-const ANNOTATIONS_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations');
+const GEMINI_HOME = path.join(os.homedir(), '.gemini');
+const DATA_ROOTS = [
+  { surface: 'Desktop', root: path.join(GEMINI_HOME, 'antigravity') },
+  { surface: 'IDE', root: path.join(GEMINI_HOME, 'antigravity-ide') },
+  { surface: 'CLI', root: path.join(GEMINI_HOME, 'antigravity-cli') },
+];
 const APP_HTML_PATH = path.join(__dirname, 'dist', 'app.html');
 const APP_URI = 'ui://context-window/app.html';
 
-function readAnnotation(sessionId) {
-  if (!sessionId) return {};
-  const pbtxtPath = path.join(ANNOTATIONS_DIR, `${sessionId}.pbtxt`);
+function readAnnotation(sessionId, annotationsDir) {
+  if (!sessionId || !annotationsDir) return {};
+  const pbtxtPath = path.join(annotationsDir, `${sessionId}.pbtxt`);
   let text;
   try {
     text = fs.readFileSync(pbtxtPath, 'utf8');
@@ -414,13 +418,17 @@ function aggregateSubagents(childIds) {
   let turns = 0;
 
   for (const id of childIds) {
-    const childPath = path.join(BRAIN_DIR, id, '.system_generated', 'logs', 'transcript.jsonl');
-    let raw;
-    try {
-      raw = fs.readFileSync(childPath, 'utf8');
-    } catch {
-      continue;
+    let raw = null;
+    for (const r of DATA_ROOTS) {
+      const candidate = path.join(r.root, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+      try {
+        raw = fs.readFileSync(candidate, 'utf8');
+        break;
+      } catch {
+        // try next root
+      }
     }
+    if (!raw) continue;
     count += 1;
     for (const line of raw.split(/\r?\n/)) {
       if (!line || !line.trim()) continue;
@@ -443,42 +451,48 @@ function aggregateSubagents(childIds) {
 }
 
 function discoverSessions() {
-  if (!fs.existsSync(BRAIN_DIR)) {
-    return [];
-  }
-
-  let entries;
-  try {
-    entries = fs.readdirSync(BRAIN_DIR, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
   const found = [];
-  for (const dirent of entries) {
-    if (!dirent.isDirectory()) continue;
-    const transcriptPath = path.join(
-      BRAIN_DIR,
-      dirent.name,
-      '.system_generated',
-      'logs',
-      'transcript.jsonl'
-    );
+
+  for (const entryRoot of DATA_ROOTS) {
+    const brainDir = path.join(entryRoot.root, 'brain');
+    const annotationsDir = path.join(entryRoot.root, 'annotations');
+    if (!fs.existsSync(brainDir)) continue;
+
+    let entries;
     try {
-      const stat = fs.statSync(transcriptPath);
-      if (stat.isFile() && stat.size > 0) {
-        const ann = readAnnotation(dirent.name);
-        found.push({
-          sessionId: dirent.name,
-          transcriptPath,
-          mtimeMs: stat.mtimeMs,
-          lastViewedMs: ann.lastViewedMs || 0,
-          annotation: ann,
-          sortTime: Math.max(ann.lastViewedMs || 0, stat.mtimeMs),
-        });
-      }
+      entries = fs.readdirSync(brainDir, { withFileTypes: true });
     } catch {
-      // ignore missing transcript
+      continue;
+    }
+
+    for (const dirent of entries) {
+      if (!dirent.isDirectory()) continue;
+      const transcriptPath = path.join(
+        brainDir,
+        dirent.name,
+        '.system_generated',
+        'logs',
+        'transcript.jsonl'
+      );
+      try {
+        const stat = fs.statSync(transcriptPath);
+        if (stat.isFile() && stat.size > 0) {
+          const ann = readAnnotation(dirent.name, annotationsDir);
+          found.push({
+            sessionId: dirent.name,
+            surface: entryRoot.surface,
+            brainDir,
+            annotationsDir,
+            transcriptPath,
+            mtimeMs: stat.mtimeMs,
+            lastViewedMs: ann.lastViewedMs || 0,
+            annotation: ann,
+            sortTime: Math.max(ann.lastViewedMs || 0, stat.mtimeMs),
+          });
+        }
+      } catch {
+        // ignore missing transcript
+      }
     }
   }
 
@@ -552,13 +566,14 @@ async function fetchConversationTitle(sessionId) {
   return null;
 }
 
-async function buildStatsPayload(requestedSessionId) {
+export async function buildStatsPayload(requestedSessionId) {
   const discovered = discoverSessions();
   if (discovered.length === 0) {
     return {
       activeSession: {
         sessionId: 'none',
         shortId: 'none',
+        surface: 'Desktop',
         title: 'No active transcripts found',
         model: 'n/a',
         isOrchestrator: false,
@@ -593,9 +608,10 @@ async function buildStatsPayload(requestedSessionId) {
 
   const sessionsMeta = discovered.map((item) => {
     const parsed = parseTranscript(item.transcriptPath, item.sessionId);
-    const ann = item.annotation || readAnnotation(item.sessionId);
+    const ann = item.annotation || readAnnotation(item.sessionId, item.annotationsDir);
     return {
       sessionId: item.sessionId,
+      surface: item.surface,
       title: ann.title || parsed?.title || item.sessionId,
       model: parsed?.model || 'unknown',
       mtimeMs: item.mtimeMs,
@@ -614,6 +630,7 @@ async function buildStatsPayload(requestedSessionId) {
 
   const activeSession = {
     ...(target.parsed || {}),
+    surface: target.surface,
     title: liveTitle || target.parsed?.title || target.sessionId,
     isOrchestrator: Boolean(
       target.parsed?.isOrchestrator || target.annotation?.planExecute
@@ -623,6 +640,7 @@ async function buildStatsPayload(requestedSessionId) {
 
   const sessions = sessionsMeta.map((s) => ({
     sessionId: s.sessionId,
+    surface: s.surface,
     title: s.sessionId === target.sessionId && liveTitle ? liveTitle : s.title,
     model: s.model,
     mtimeMs: s.mtimeMs,
@@ -658,14 +676,68 @@ function extractConversationId(meta) {
   }
 
   for (const id of candidates) {
-    const transcriptPath = path.join(BRAIN_DIR, id, '.system_generated', 'logs', 'transcript.jsonl');
-    try {
-      if (fs.existsSync(transcriptPath)) return id;
-    } catch {
-      // ignore
+    for (const r of DATA_ROOTS) {
+      const transcriptPath = path.join(r.root, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+      try {
+        if (fs.existsSync(transcriptPath)) return id;
+      } catch {
+        // ignore
+      }
     }
   }
   return null;
+}
+
+function getLimitForModel(modelName, currentTotal = 0) {
+  const lower = String(modelName || '').toLowerCase();
+  if (lower.includes('claude')) return currentTotal > 200_000 ? 1_000_000 : 200_000;
+  if (lower.includes('gpt-4')) return currentTotal > 128_000 ? 1_000_000 : 128_000;
+  return currentTotal > 1_000_000 ? 2_000_000 : 1_000_000;
+}
+
+export function formatTerminalReport(s) {
+  const limit = getLimitForModel(s.model, s.currentTotal);
+  const pct = limit > 0 ? Math.min(100, (s.currentTotal / limit) * 100) : 0;
+  const barLen = 24;
+  const filled = Math.round((pct / 100) * barLen);
+  const bar = '#'.repeat(filled) + '-'.repeat(Math.max(0, barLen - filled));
+  const orch = s.isOrchestrator ? ' [Orchestrator]' : '';
+  const lines = [
+    `[${s.surface || 'Antigravity'}] ${s.title} (${s.shortId})`,
+    `Model: ${s.model}${orch}`,
+    `Context: [${bar}] ${pct.toFixed(1)}% (${formatK(s.currentTotal)} / ${formatK(limit)})`,
+    `  Cached: ${formatK(s.currentCache)} | Fresh: ${formatK(s.currentUncached)} | Free: ${formatK(Math.max(0, limit - s.currentTotal))}`,
+    `Cache Hit: Last ${s.cacheHitRate.toFixed(1)}% (${s.lastStepStatus}) | Session ${s.sessionCacheHitRate.toFixed(1)}%${typeof s.warmCacheHitRate === 'number' ? ` (Warm ${s.warmCacheHitRate.toFixed(1)}%)` : ''}`,
+    `Activity: ${s.userMessages} turns / ${s.turns} steps | ${s.toolCalls} tools | Output: ${formatK(s.totalOutputTokens)}`,
+  ];
+  if (typeof s.speed?.lastTokPerSec === 'number') {
+    lines.push(
+      `Speed: ${s.speed.lastTokPerSec.toFixed(0)} tok/s (avg ${s.speed.avgTokPerSec?.toFixed(0) ?? '-'} tok/s)`
+    );
+  }
+  if (s.subagents?.count > 0) {
+    lines.push(
+      `Subagents: ${s.subagents.count} (${s.subagents.turns} steps, +${formatK(s.subagents.totalOutputTokens)} out)`
+    );
+  }
+  if (Array.isArray(s.modelBreakdown) && s.modelBreakdown.length > 1) {
+    lines.push(
+      'Models: ' +
+        s.modelBreakdown
+          .map((m) => `${m.model} (${m.turns}t: In ${formatK(m.inputTokens)}, Cache ${formatK(m.cacheTokens)}, Out ${formatK(m.outputTokens)})`)
+          .join(' | ')
+    );
+  }
+  if (Array.isArray(s.topSpikes) && s.topSpikes.length > 0) {
+    lines.push(
+      'Top Spikes: ' +
+        s.topSpikes
+          .slice(0, 3)
+          .map((sp) => `#${sp.stepIndex} ${sp.label} (+${formatK(sp.delta)})`)
+          .join(' | ')
+    );
+  }
+  return lines.join('\n');
 }
 
 function formatK(n) {
@@ -732,12 +804,7 @@ server.registerTool(
   async ({ sessionId } = {}, extra) => {
     const targetSessionId = sessionId || extractConversationId(extra?._meta) || null;
     const payload = await buildStatsPayload(targetSessionId);
-    const s = payload.activeSession;
-    const summary =
-      `Session: ${s.title} (${s.model}) | ` +
-      `Context: ${formatK(s.currentTotal)} (Cache: ${formatK(s.currentCache)}, Uncached: ${formatK(s.currentUncached)}) | ` +
-      `Cache Hit: ${s.cacheHitRate.toFixed(1)}% | Output: ${formatK(s.totalOutputTokens)} | ` +
-      `Activity: ${s.turns} turns, ${s.toolCalls} tools, ${s.userMessages} msgs`;
+    const summary = formatTerminalReport(payload.activeSession);
 
     return {
       content: [{ type: 'text', text: summary }],
@@ -770,5 +837,11 @@ server.registerTool(
   }
 );
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isMain) {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}

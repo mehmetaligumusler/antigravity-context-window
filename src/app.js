@@ -384,6 +384,7 @@ function render() {
         <div class="header-left">
           <div class="session-title" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</div>
           <div class="subtitle">
+            ${s.surface ? `<span class="surface-pill">${escapeHtml(s.surface)}</span>` : ''}
             ${s.isOrchestrator ? '<span class="orch-pill">Orchestrator</span>' : ''}
             <span class="model-pill">${escapeHtml(s.model)}</span>
             <button id="copyIdBtn" class="short-id-btn" title="Copy full conversation ID: ${escapeHtml(s.sessionId)}">${shortIdText}</button>

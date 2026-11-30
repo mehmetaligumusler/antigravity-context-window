@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "status": "node cli.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",

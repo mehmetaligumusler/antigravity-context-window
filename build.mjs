@@ -77,6 +77,18 @@ const css = `
     gap: 5px;
     flex-wrap: wrap;
   }
+  .surface-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--color-text-secondary, #8b949e);
+    background: rgba(128, 128, 128, 0.14);
+    border: 1px solid rgba(128, 128, 128, 0.28);
+    flex-shrink: 0;
+  }
   .orch-pill {
     display: inline-flex;
     align-items: center;
