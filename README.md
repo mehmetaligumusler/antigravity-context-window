@@ -52,7 +52,7 @@ npm install --omit=dev
 
 ### Option 3: Install via Antigravity Agent
 Open Antigravity (Desktop, IDE, or `agy` CLI) and paste:
-> *"Install the plugin in this repository into `~/.gemini/config/plugins/context-window` and run `npm install --omit=dev`."*
+> *"Clone `https://github.com/mehmetaligumusler/antigravity-context-window.git` into `~/.gemini/config/plugins/context-window` and run `npm install --omit=dev`."*
 
 Antigravity discovers `~/.gemini/config/plugins/context-window/plugin.json` automatically without restarting.
 
