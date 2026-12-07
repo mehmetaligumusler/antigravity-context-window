@@ -36,7 +36,7 @@ A lightweight, 100% local **MCP App** & **CLI** plugin for **Google Antigravity*
 
 ### Option 1: Windows (PowerShell)
 ```powershell
-git clone <repo-url> "$env:USERPROFILE\.gemini\config\plugins\context-window"
+git clone https://github.com/mehmetaligumusler/antigravity-context-window.git "$env:USERPROFILE\.gemini\config\plugins\context-window"
 Set-Location "$env:USERPROFILE\.gemini\config\plugins\context-window"
 npm install --omit=dev
 ```
@@ -45,7 +45,7 @@ npm install --omit=dev
 ### Option 2: macOS / Linux
 ```bash
 mkdir -p ~/.gemini/config/plugins
-git clone <repo-url> ~/.gemini/config/plugins/context-window
+git clone https://github.com/mehmetaligumusler/antigravity-context-window.git ~/.gemini/config/plugins/context-window
 cd ~/.gemini/config/plugins/context-window
 npm install --omit=dev
 ```
