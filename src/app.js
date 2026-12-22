@@ -3,6 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
+import { getCacheWindowInfo } from './cache-window.js';
 
 const app = new App({ name: 'Context Window', version: '1.0.0' }, {});
 
@@ -52,13 +53,6 @@ function formatTokens(n) {
   return `${sign}${Math.round(abs)}`;
 }
 
-function formatMMSS(sec) {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
-}
-
 function formatTimeOfDay(iso) {
   if (!iso) return '--:--:--';
   const d = new Date(iso);
@@ -77,80 +71,6 @@ function escapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-
-function getCacheWindowInfo(model, elapsedSec) {
-  const lower = String(model || '').toLowerCase();
-  const elapsed = Math.max(0, Math.floor(elapsedSec));
-
-  if (lower.includes('claude')) {
-    const remaining = Math.max(0, 300 - elapsed);
-    const pct = Math.max(0, Math.min(100, (remaining / 300) * 100));
-    if (remaining === 0) {
-      return {
-        label: 'Expired (5m TTL)',
-        timeText: 'Expired',
-        pct: 0,
-        tone: 'cold',
-      };
-    }
-    if (elapsed < 180) {
-      return {
-        label: 'Hot (5m TTL)',
-        timeText: `${formatMMSS(remaining)} left`,
-        pct,
-        tone: 'hot',
-      };
-    }
-    return {
-      label: 'Expiring soon',
-      timeText: `${formatMMSS(remaining)} left`,
-      pct,
-      tone: 'warm',
-    };
-  }
-
-  if (lower.includes('gemini')) {
-    const pct = Math.max(6, Math.min(100, 100 - (elapsed / 600) * 100));
-    if (elapsed < 300) {
-      return {
-        label: 'Hot / Warm (implicit · ~5-10m est.)',
-        timeText: `${formatMMSS(elapsed)} ago`,
-        pct,
-        tone: 'hot',
-      };
-    }
-    if (elapsed <= 600) {
-      return {
-        label: 'Cooling (implicit · no fixed TTL)',
-        timeText: `${formatMMSS(elapsed)} ago`,
-        pct,
-        tone: 'warm',
-      };
-    }
-    return {
-      label: 'Likely expired (implicit · no fixed TTL)',
-      timeText: `${formatMMSS(elapsed)} ago`,
-      pct: 6,
-      tone: 'cold',
-    };
-  }
-
-  const pct = Math.max(8, Math.min(100, 100 - (elapsed / 300) * 100));
-  if (elapsed <= 300) {
-    return {
-      label: 'Warm (~5-10m est.)',
-      timeText: `${formatMMSS(elapsed)} ago`,
-      pct,
-      tone: 'warm',
-    };
-  }
-  return {
-    label: 'Cooling',
-    timeText: `${formatMMSS(elapsed)} ago`,
-    pct: 8,
-    tone: 'cold',
-  };
 }
 
 function getLastStepBadge(status) {
@@ -213,7 +133,7 @@ function updateCacheWindowClock() {
   const s = currentPayload.activeSession;
   const refMs = s.lastResponseMs || s.mtimeMs || Date.now();
   const elapsedSec = Math.max(0, Math.floor((Date.now() - refMs) / 1000));
-  const info = getCacheWindowInfo(s.model, elapsedSec);
+  const info = getCacheWindowInfo(elapsedSec);
 
   const labelEl = document.getElementById('cacheWindowLabel');
   const timeEl = document.getElementById('cacheWindowTime');
@@ -228,6 +148,10 @@ function updateCacheWindowClock() {
   if (barEl) {
     barEl.style.width = `${info.pct.toFixed(1)}%`;
     barEl.className = `cw-bar-fill cw-bar-${info.tone}`;
+  }
+  const sectionEl = document.getElementById('cacheWindowSection');
+  if (sectionEl) {
+    sectionEl.classList.toggle('cw-section-critical', info.tone === 'critical');
   }
 }
 
@@ -275,7 +199,7 @@ function render() {
 
   const refMs = s.lastResponseMs || s.mtimeMs || Date.now();
   const elapsedSec = Math.max(0, Math.floor((Date.now() - refMs) / 1000));
-  const cw = getCacheWindowInfo(s.model, elapsedSec);
+  const cw = getCacheWindowInfo(elapsedSec);
 
   const models = Array.isArray(s.modelBreakdown) ? s.modelBreakdown : [];
   const maxModelTokens = Math.max(1, ...models.map((m) => m.totalTokens || 0));
@@ -449,7 +373,7 @@ function render() {
         </div>
       </section>
 
-      <section class="card-section">
+      <section id="cacheWindowSection" class="card-section${cw.tone === 'critical' ? ' cw-section-critical' : ''}">
         <div class="cw-top">
           <div class="cw-left">
             <span class="kicker">CACHE WINDOW</span>

@@ -19,9 +19,7 @@ A lightweight, 100% local **MCP App** & **CLI** plugin for **Google Antigravity*
 
 - **Active Context Meter:** Live token count, fill percentage, step-to-step delta (`+Δ` / compaction), and model-aware context limits (`1M` Gemini, `200K` Claude with automatic `1M` scaling if exceeded, `128K` GPT-4).
 - **Last Step & Session Cache:** Per-step cache hit status (`Warm hit`, `Partial hit`, `Cold start`, `Cache miss`), cumulative session cache hit rate, and `Warm %` (excluding cold turn 1).
-- **Documentation-Verified Cache Window:**
-  - **Claude:** Official Anthropic 5-minute sliding ephemeral TTL countdown (`MM:SS left`).
-  - **Gemini:** Official implicit caching elapsed timer (`MM:SS ago`) with ~5–10m observed window (`Hot / Warm` → `Cooling` → `Likely expired (no fixed TTL)`).
+- **Cache Window (5m TTL):** Antigravity's prompt cache lives for 5 minutes after the last response — live sliding-TTL countdown (`MM:SS left`) for every model, with `Hot` → `Expiring soon` → `Expired` states; the panel and the CLI report flag the final minute (`Expiring in <1m`) so you can send a message before the cache goes cold.
 - **Orchestrator & Per-Model Breakdown:** Automatically detects multi-model / Orchestrator sessions and tracks turns, uncached input, cache read, and output tokens per model.
 - **Context Breakdown:** Visualizes `System/Schemas`, `Tool Outputs`, `Assistant`, and `User` token distribution.
 - **Generation Speed & Subagents:** Tracks output `tok/s` (last & average) and aggregates spawned `invoke_subagent` token usage.

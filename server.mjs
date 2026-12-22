@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { getCacheWindowInfo } from './src/cache-window.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -702,12 +703,22 @@ export function formatTerminalReport(s) {
   const filled = Math.round((pct / 100) * barLen);
   const bar = '#'.repeat(filled) + '-'.repeat(Math.max(0, barLen - filled));
   const orch = s.isOrchestrator ? ' [Orchestrator]' : '';
+  const ttlRefMs = s.lastResponseMs || s.mtimeMs;
+  const cw = ttlRefMs && s.sessionId !== 'none' ? getCacheWindowInfo((Date.now() - ttlRefMs) / 1000) : null;
+  const ttlLine = !cw
+    ? null
+    : cw.tone === 'critical'
+      ? `Cache TTL: ${cw.timeText} (EXPIRING - send a message to keep it warm)`
+      : cw.tone === 'cold'
+        ? 'Cache TTL: Expired (next step starts cold)'
+        : `Cache TTL: ${cw.timeText} (${cw.tone === 'hot' ? 'Hot' : 'Expiring soon'})`;
   const lines = [
     `[${s.surface || 'Antigravity'}] ${s.title} (${s.shortId})`,
     `Model: ${s.model}${orch}`,
     `Context: [${bar}] ${pct.toFixed(1)}% (${formatK(s.currentTotal)} / ${formatK(limit)})`,
     `  Cached: ${formatK(s.currentCache)} | Fresh: ${formatK(s.currentUncached)} | Free: ${formatK(Math.max(0, limit - s.currentTotal))}`,
     `Cache Hit: Last ${s.cacheHitRate.toFixed(1)}% (${s.lastStepStatus}) | Session ${s.sessionCacheHitRate.toFixed(1)}%${typeof s.warmCacheHitRate === 'number' ? ` (Warm ${s.warmCacheHitRate.toFixed(1)}%)` : ''}`,
+    ...(ttlLine ? [ttlLine] : []),
     `Activity: ${s.userMessages} turns / ${s.turns} steps | ${s.toolCalls} tools | Output: ${formatK(s.totalOutputTokens)}`,
   ];
   if (typeof s.speed?.lastTokPerSec === 'number') {

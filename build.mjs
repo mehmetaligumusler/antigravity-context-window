@@ -399,6 +399,26 @@ const css = `
   .cw-bar-hot { background: #10b981; }
   .cw-bar-warm { background: #f59e0b; }
   .cw-bar-cold { background: #64748b; }
+  .cw-critical { color: #ef4444; }
+  .cw-bar-critical {
+    background: #ef4444;
+    animation: cw-blink 1s steps(2, start) infinite;
+  }
+  .cw-section-critical {
+    border-color: rgba(239, 68, 68, 0.55);
+    box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.3);
+  }
+  .cw-section-critical .cw-time { color: #ef4444; }
+  @keyframes cw-blink {
+    to {
+      visibility: hidden;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cw-bar-critical {
+      animation: none;
+    }
+  }
   .cw-footer {
     display: flex;
     align-items: center;
