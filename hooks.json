@@ -1,0 +1,23 @@
+{
+  "context-window-cache-heartbeat": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./heartbeat_hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./heartbeat_hook.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}

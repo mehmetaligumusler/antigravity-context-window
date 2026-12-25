@@ -6,6 +6,17 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { getCacheWindowInfo } from './src/cache-window.js';
+import {
+  DEFAULT_MAX_HEARTBEAT_SEC,
+  isSessionEnabledInState,
+  parsePositiveInt,
+  readHeartbeatState,
+  setHeartbeatEnabled,
+} from './src/heartbeat-state.js';
+
+function getHeartbeatIntervalSec() {
+  return parsePositiveInt(process.env.HEARTBEAT_MAX_SEC) ?? DEFAULT_MAX_HEARTBEAT_SEC;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -568,6 +579,8 @@ async function fetchConversationTitle(sessionId) {
 }
 
 export async function buildStatsPayload(requestedSessionId) {
+  const hbState = readHeartbeatState();
+  const intervalSec = getHeartbeatIntervalSec();
   const discovered = discoverSessions();
   if (discovered.length === 0) {
     return {
@@ -600,6 +613,7 @@ export async function buildStatsPayload(requestedSessionId) {
         composition: { systemAndSchemas: 0, toolOutputs: 0, assistant: 0, user: 0 },
         speed: { lastTokPerSec: null, avgTokPerSec: null, lastDurationSec: null },
         subagents: { count: 0, totalInputTokens: 0, totalOutputTokens: 0, turns: 0 },
+        heartbeat: { enabled: false, intervalSec },
         timeline: [],
         topSpikes: [],
       },
@@ -637,6 +651,10 @@ export async function buildStatsPayload(requestedSessionId) {
       target.parsed?.isOrchestrator || target.annotation?.planExecute
     ),
     mtimeMs: target.mtimeMs,
+    heartbeat: {
+      enabled: isSessionEnabledInState(hbState, target.sessionId),
+      intervalSec,
+    },
   };
 
   const sessions = sessionsMeta.map((s) => ({
@@ -646,6 +664,9 @@ export async function buildStatsPayload(requestedSessionId) {
     model: s.model,
     mtimeMs: s.mtimeMs,
     currentTotal: s.parsed?.currentTotal || 0,
+    heartbeat: {
+      enabled: isSessionEnabledInState(hbState, s.sessionId),
+    },
   }));
 
   return { activeSession, sessions };
@@ -712,6 +733,12 @@ export function formatTerminalReport(s) {
       : cw.tone === 'cold'
         ? 'Cache TTL: Expired (next step starts cold)'
         : `Cache TTL: ${cw.timeText} (${cw.tone === 'hot' ? 'Hot' : 'Expiring soon'})`;
+  const hbLine =
+    s.sessionId !== 'none' && s.heartbeat
+      ? s.heartbeat.enabled
+        ? `Cache Heartbeat: ON (${s.heartbeat.intervalSec || DEFAULT_MAX_HEARTBEAT_SEC}s keep-warm)`
+        : 'Cache Heartbeat: OFF (opt-in)'
+      : null;
   const lines = [
     `[${s.surface || 'Antigravity'}] ${s.title} (${s.shortId})`,
     `Model: ${s.model}${orch}`,
@@ -719,6 +746,7 @@ export function formatTerminalReport(s) {
     `  Cached: ${formatK(s.currentCache)} | Fresh: ${formatK(s.currentUncached)} | Free: ${formatK(Math.max(0, limit - s.currentTotal))}`,
     `Cache Hit: Last ${s.cacheHitRate.toFixed(1)}% (${s.lastStepStatus}) | Session ${s.sessionCacheHitRate.toFixed(1)}%${typeof s.warmCacheHitRate === 'number' ? ` (Warm ${s.warmCacheHitRate.toFixed(1)}%)` : ''}`,
     ...(ttlLine ? [ttlLine] : []),
+    ...(hbLine ? [hbLine] : []),
     `Activity: ${s.userMessages} turns / ${s.turns} steps | ${s.toolCalls} tools | Output: ${formatK(s.totalOutputTokens)}`,
   ];
   if (typeof s.speed?.lastTokPerSec === 'number') {
@@ -844,6 +872,75 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: 'ok' }],
       structuredContent: payload,
+    };
+  }
+);
+
+server.registerTool(
+  'set_cache_heartbeat',
+  {
+    title: 'Set Cache Heartbeat',
+    description:
+      'Enable or disable the 180-second cache keep-warm heartbeat hook for a specific conversation (off by default, opt-in per conversation). Omit sessionId to target the current conversation.',
+    inputSchema: {
+      sessionId: z
+        .string()
+        .optional()
+        .describe('Conversation/session ID to configure. Defaults to the current conversation.'),
+      enabled: z
+        .boolean()
+        .describe('true to enable 180s keep-warm heartbeats during long commands in this conversation; false to disable.'),
+    },
+  },
+  async ({ sessionId, enabled } = {}, extra) => {
+    const explicitId =
+      typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : null;
+    const targetSessionId =
+      explicitId || extractConversationId(extra?._meta) || discoverSessions()[0]?.sessionId || null;
+
+    if (!targetSessionId || targetSessionId === 'none') {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: 'No active conversation found to configure cache heartbeat.',
+          },
+        ],
+      };
+    }
+
+    const intervalSec = getHeartbeatIntervalSec();
+    let result;
+    try {
+      result = setHeartbeatEnabled(targetSessionId, Boolean(enabled));
+    } catch (err) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `Failed to update cache heartbeat: ${err?.message || 'invalid sessionId'}`,
+          },
+        ],
+      };
+    }
+
+    const stateLabel = result.enabled ? 'enabled' : 'disabled';
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Cache heartbeat ${stateLabel} for conversation ${result.sessionId.slice(0, 8)} (${result.sessionId}).`,
+        },
+      ],
+      structuredContent: {
+        sessionId: result.sessionId,
+        enabled: result.enabled,
+        updatedAt: result.updatedAt,
+        enabledSessionIds: result.enabledSessionIds,
+        intervalSec,
+      },
     };
   }
 );

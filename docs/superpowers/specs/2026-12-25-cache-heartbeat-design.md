@@ -1,7 +1,7 @@
 # Cache Heartbeat (opt-in, per conversation) — Short Design
 
 Date: 2026-12-25
-Status: pending approval
+Status: implemented
 
 ## Intent & why
 
@@ -79,3 +79,17 @@ explicit per-conversation toggle in our own panel.
   running-command detection details (mirror cache-fix's `heartbeat_hook.py`
   logic where its behavior is proven).
 - Timer bookkeeping ("no open timer") details, mirrored from cache-fix.
+
+## Implementation notes
+
+- Antigravity's `hooks.json` contract provides `conversationId`,
+  `transcriptPath`, and `artifactDirectoryPath` directly on every hook payload
+  (and sets the hook process cwd to the plugin root containing `hooks.json`).
+  `heartbeat_hook.mjs` resolves identity from `conversationId`, then falls
+  back to extracting the session ID from `transcriptPath` /
+  `artifactDirectoryPath` (`brain/<id>`) and `ANTIGRAVITY_CONVERSATION_ID`,
+  failing closed (returning `{"decision":"allow"}` with no injection) if no
+  enabled ID matches.
+- State persistence lives in `src/heartbeat-state.js` and is shared by
+  `server.mjs` and `heartbeat_hook.mjs`, pointing at `<plugin_root>/heartbeat-state.json`
+  (overridable via `HEARTBEAT_STATE_PATH` for tests).

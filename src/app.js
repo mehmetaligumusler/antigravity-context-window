@@ -9,12 +9,17 @@ const app = new App({ name: 'Context Window', version: '1.0.0' }, {});
 
 let currentPayload = null;
 let hostSessionId = null;
+let selectedSessionId = null;
 let isLive = true;
 let pollTimer = null;
 let clockTimer = null;
 let isFetching = false;
+let queuedRefresh = false;
+let statsRequestSeq = 0;
 let showAllSteps = false;
+let showAllSessions = false;
 let copiedShortId = false;
+const pendingHeartbeatIds = new Set();
 
 function getModelContextLimit(modelName, currentTotal = 0) {
   const lower = String(modelName || '').toLowerCase();
@@ -155,6 +160,72 @@ function updateCacheWindowClock() {
   }
 }
 
+function applyLocalHeartbeatState(sessionId, enabled) {
+  if (!currentPayload || !sessionId) return;
+  if (currentPayload.activeSession?.sessionId === sessionId) {
+    currentPayload.activeSession.heartbeat = {
+      ...(currentPayload.activeSession.heartbeat || {}),
+      enabled: Boolean(enabled),
+    };
+  }
+  if (Array.isArray(currentPayload.sessions)) {
+    for (const sess of currentPayload.sessions) {
+      if (sess.sessionId === sessionId) {
+        sess.heartbeat = {
+          ...(sess.heartbeat || {}),
+          enabled: Boolean(enabled),
+        };
+      }
+    }
+  }
+}
+
+function syncEnabledSet(enabledSessionIds) {
+  if (!currentPayload || !Array.isArray(enabledSessionIds)) return;
+  const enabledSet = new Set(enabledSessionIds);
+  if (currentPayload.activeSession?.sessionId) {
+    currentPayload.activeSession.heartbeat = {
+      ...(currentPayload.activeSession.heartbeat || {}),
+      enabled: enabledSet.has(currentPayload.activeSession.sessionId),
+    };
+  }
+  if (Array.isArray(currentPayload.sessions)) {
+    for (const sess of currentPayload.sessions) {
+      sess.heartbeat = {
+        ...(sess.heartbeat || {}),
+        enabled: enabledSet.has(sess.sessionId),
+      };
+    }
+  }
+}
+
+async function toggleHeartbeat(sessionId, nextEnabled) {
+  if (!sessionId || sessionId === 'none' || pendingHeartbeatIds.has(sessionId)) return;
+  statsRequestSeq += 1;
+  pendingHeartbeatIds.add(sessionId);
+  applyLocalHeartbeatState(sessionId, nextEnabled);
+  render();
+
+  try {
+    const res = await app.callServerTool({
+      name: 'set_cache_heartbeat',
+      arguments: {
+        sessionId,
+        enabled: Boolean(nextEnabled),
+      },
+    });
+    if (Array.isArray(res?.structuredContent?.enabledSessionIds)) {
+      syncEnabledSet(res.structuredContent.enabledSessionIds);
+    }
+  } catch {
+    // Reconcile state from server below.
+  } finally {
+    pendingHeartbeatIds.delete(sessionId);
+    render();
+    refreshStats(true);
+  }
+}
+
 function render() {
   const root = document.getElementById('app');
   if (!root) return;
@@ -200,6 +271,79 @@ function render() {
   const refMs = s.lastResponseMs || s.mtimeMs || Date.now();
   const elapsedSec = Math.max(0, Math.floor((Date.now() - refMs) / 1000));
   const cw = getCacheWindowInfo(elapsedSec);
+
+  const hbEnabled = Boolean(s.heartbeat?.enabled);
+  const hbInterval =
+    typeof s.heartbeat?.intervalSec === 'number' && s.heartbeat.intervalSec > 0
+      ? s.heartbeat.intervalSec
+      : 180;
+  const activeHbPending = pendingHeartbeatIds.has(s.sessionId);
+
+  const sessions = Array.isArray(currentPayload.sessions) ? currentPayload.sessions : [];
+  const warmCount = sessions.filter((sess) => Boolean(sess.heartbeat?.enabled)).length;
+  const visibleSessions = showAllSessions ? sessions : sessions.slice(0, 5);
+  const sessionsMetaText =
+    warmCount > 0 ? `${warmCount} warm · ${sessions.length} recent` : `${sessions.length} recent`;
+
+  const sessionsHtml = visibleSessions
+    .map((sess) => {
+      const isCurrent = sess.sessionId === s.sessionId;
+      const rowHbOn = Boolean(sess.heartbeat?.enabled);
+      const rowHbPending = pendingHeartbeatIds.has(sess.sessionId);
+      const metaLabel = `${sess.surface || 'Antigravity'} · ${formatTokens(sess.currentTotal || 0)}`;
+      return `
+        <div class="session-row${isCurrent ? ' current' : ''}">
+          <button
+            type="button"
+            class="session-row-select"
+            data-select-session="${escapeHtml(sess.sessionId)}"
+            title="Inspect conversation ${escapeHtml(sess.sessionId)}"
+          >
+            <span class="session-row-title">
+              ${isCurrent ? '<span class="active-dot" title="Viewing conversation"></span>' : ''}
+              <span class="session-row-name">${escapeHtml(sess.title || sess.sessionId)}</span>
+            </span>
+            <span class="session-row-meta">${escapeHtml(metaLabel)}</span>
+          </button>
+          <button
+            type="button"
+            class="hb-row-btn ${rowHbOn ? 'on' : 'off'}"
+            data-hb-session="${escapeHtml(sess.sessionId)}"
+            data-hb-enabled="${rowHbOn ? 'true' : 'false'}"
+            aria-pressed="${rowHbOn ? 'true' : 'false'}"
+            title="${rowHbOn ? 'Disable cache keep-warm for this conversation' : 'Enable cache keep-warm for this conversation'}"
+            ${rowHbPending ? 'disabled' : ''}
+          >🔥</button>
+        </div>
+      `;
+    })
+    .join('');
+
+  const sessionsCardHtml = sessions.length
+    ? `
+      <section class="card-section">
+        <div class="section-header">
+          <span class="section-title">CONVERSATIONS</span>
+          <div class="steps-header-right">
+            <span class="section-meta">${sessionsMetaText}</span>
+            ${
+              selectedSessionId
+                ? '<button id="followActiveBtn" type="button" class="follow-active-btn">Follow active</button>'
+                : ''
+            }
+            ${
+              sessions.length > 5
+                ? `<button id="toggleSessionsBtn" type="button" class="toggle-steps-btn">${showAllSessions ? 'Show 5' : 'Show all'}</button>`
+                : ''
+            }
+          </div>
+        </div>
+        <div class="sessions-list">
+          ${sessionsHtml}
+        </div>
+      </section>
+    `
+    : '';
 
   const models = Array.isArray(s.modelBreakdown) ? s.modelBreakdown : [];
   const maxModelTokens = Math.max(1, ...models.map((m) => m.totalTokens || 0));
@@ -384,6 +528,17 @@ function render() {
         <div class="cw-bar-track">
           <div id="cacheWindowBar" class="cw-bar-fill cw-bar-${cw.tone}" style="width: ${cw.pct.toFixed(1)}%"></div>
         </div>
+        <div class="cw-heartbeat-row">
+          <span class="cw-heartbeat-meta">Keep-warm (${hbInterval}s)</span>
+          <button
+            id="activeHeartbeatBtn"
+            type="button"
+            class="hb-toggle ${hbEnabled ? 'on' : 'off'}"
+            aria-pressed="${hbEnabled ? 'true' : 'false'}"
+            title="${hbEnabled ? `Disable ${hbInterval}s cache keep-warm heartbeat for this conversation` : `Enable ${hbInterval}s cache keep-warm heartbeat for this conversation`}"
+            ${s.sessionId === 'none' || activeHbPending ? 'disabled' : ''}
+          >🔥 ${hbEnabled ? 'On' : 'Off'}</button>
+        </div>
         <div class="cw-footer">
           <span>Turns / Steps: <strong>${s.userMessages} / ${s.turns}</strong>${s.compactionCount > 0 ? ` · ${s.compactionCount} compacted` : ''}</span>
           <span>Output: <strong>${formatTokens(s.totalOutputTokens)} tok</strong></span>
@@ -394,6 +549,8 @@ function render() {
             : ''
         }
       </section>
+
+      ${sessionsCardHtml}
 
       <section class="card-section">
         <div class="section-header">
@@ -482,6 +639,41 @@ function render() {
     render();
   });
 
+  document.getElementById('activeHeartbeatBtn')?.addEventListener('click', () => {
+    toggleHeartbeat(s.sessionId, !hbEnabled);
+  });
+
+  document.getElementById('followActiveBtn')?.addEventListener('click', () => {
+    selectedSessionId = null;
+    refreshStats(true);
+  });
+
+  document.getElementById('toggleSessionsBtn')?.addEventListener('click', () => {
+    showAllSessions = !showAllSessions;
+    render();
+  });
+
+  root.querySelectorAll('.hb-row-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const targetId = btn.getAttribute('data-hb-session');
+      const currentlyOn = btn.getAttribute('data-hb-enabled') === 'true';
+      if (targetId) {
+        toggleHeartbeat(targetId, !currentlyOn);
+      }
+    });
+  });
+
+  root.querySelectorAll('.session-row-select').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-select-session');
+      if (targetId) {
+        selectedSessionId = targetId;
+        refreshStats(true);
+      }
+    });
+  });
+
   document.getElementById('copyIdBtn')?.addEventListener('click', async () => {
     if (!s.sessionId || s.sessionId === 'none') return;
     try {
@@ -498,16 +690,21 @@ function render() {
   });
 }
 
-async function refreshStats() {
-  if (isFetching) return;
+async function refreshStats(force = false) {
+  if (isFetching) {
+    if (force) queuedRefresh = true;
+    return;
+  }
   isFetching = true;
+  const reqSeq = ++statsRequestSeq;
   try {
-    const args = hostSessionId ? { sessionId: hostSessionId } : {};
+    const targetId = selectedSessionId || hostSessionId;
+    const args = targetId ? { sessionId: targetId } : {};
     const result = await app.callServerTool({
       name: 'get_context_stats',
       arguments: args,
     });
-    if (result?.structuredContent) {
+    if (reqSeq === statsRequestSeq && result?.structuredContent) {
       currentPayload = result.structuredContent;
       render();
     }
@@ -515,6 +712,10 @@ async function refreshStats() {
     // ignore transient poll errors
   } finally {
     isFetching = false;
+    if (queuedRefresh) {
+      queuedRefresh = false;
+      refreshStats(true);
+    }
   }
 }
 
@@ -547,7 +748,10 @@ app.onhostcontextchanged = (ctx) => {
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   const detected = extractHostSessionId(ctx);
-  if (detected) hostSessionId = detected;
+  if (detected && detected !== hostSessionId) {
+    hostSessionId = detected;
+    selectedSessionId = null;
+  }
 };
 
 async function init() {
